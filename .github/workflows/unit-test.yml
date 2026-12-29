@@ -1,0 +1,116 @@
+name: Юнит-тесты
+
+# Модель запуска (триггеры, забор кода PR, гейт для форков) описана в
+# .github/workflows/README.md - она общая для всех тестовых workflow.
+
+on:
+  push:
+    branches:
+      - develop
+      - master
+      - 'release/**'
+  pull_request_target:
+  workflow_dispatch:
+
+concurrency:
+  # event входит в ключ намеренно: у PR, открытых до перехода на pull_request_target,
+  # в ветке лежит старая версия этого workflow с триггером pull_request, а её прогон
+  # читается из ветки PR. Без event в группе он попадал бы в ту же группу и отменял
+  # наш прогон по pull_request_target.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  unit-test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        oscript_version: ['stable', 'default']
+        os: ['windows-latest', 'ubuntu-22.04']
+    steps:
+      - name: Актуализация
+        uses: actions/checkout@v4
+        with:
+          # pull_request_target выполняется в контексте базовой ветки, поэтому код PR
+          # забираем явно - merge-ref'ом, то есть тем, что реально попадёт в базовую ветку.
+          ref: ${{ github.event.pull_request.number && format('refs/pull/{0}/merge', github.event.pull_request.number) || '' }}
+          # Осознанный опт-ин: без него checkout откажется брать код форка под
+          # pull_request_target. Вход появился в actions/checkout 4.4.0, на которую
+          # сейчас указывает тег v4.
+          allow-unsafe-pr-checkout: true
+
+      - name: Установка свойств git
+        shell: bash
+        run: |
+          git config --global user.name "GitHub Actions"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Вычисление версии OneScript
+        shell: bash
+        id: extract_oscript_version
+        run: |
+          set -ex
+          if [ "${{ matrix.oscript_version }}" = "default" ]
+          then
+            extracted_version=$(cat packagedef | grep ".ВерсияСреды(" | sed 's|[^"]*"||' | sed -r 's/".+//' || true)
+            version="${extracted_version:-stable}"
+          else
+            version="${{ matrix.oscript_version }}"
+          fi
+          echo "version=$version" >> $GITHUB_OUTPUT
+
+      - name: Установка OneScript
+        uses: otymko/setup-onescript@v1.4
+        with:
+          version: ${{ steps.extract_oscript_version.outputs.version }}
+
+      - name: Установка зависимостей
+        run: |
+          opm install opm
+          opm install -l --dev
+          # --dev приносит autumn-logos 1.2.0 (configor -> winow), а 1.3.3 из бандла oneunit opm копирует
+          # поверх без очистки: остаётся package-loader.os с модулем Осень, удалённым в autumn 5.
+          # Прямая установка с хаба каталог очищает.
+          opm install -l autumn-logos@1.3.3
+
+      - name: Установка дополнительных пакетов
+        run: |
+          opm install --dev
+          opm install autumn-logos@1.3.3
+          opm i add
+
+      - name: Отключение вложенных модулей oneunit
+        # oneunit поставляет src/cli/oscript.cfg (lib.additional=../../oscript_modules) со своим
+        # decorator 2.x внутри. На OneScript 2.0.0 этот файл имеет высший приоритет, и moskito 1.0.0
+        # получает старый decorator. Без файла библиотеки берутся из общего каталога, как на stable.
+        shell: bash
+        run: rm -f "$(dirname "$(command -v oscript)")/../lib/oneunit/src/cli/oscript.cfg"
+
+      - name: Запуск юнит-тестов
+        run: oscript ./tasks/test_unit.os
+
+      - name: Publish Test Report
+        if: always()
+        uses: mikepenz/action-junit-report@v6
+        with:
+          report_paths: 'build/reports/junit-unit.xml'
+          fail_on_failure: true
+          require_passed_tests: true
+          comment: true
+          updateComment: true
+          detailed_summary: true
+          group_suite: true
+          include_time_in_summary: true
+          flaky_summary: true
+          simplified_summary: true
+          skip_success_summary: true
+          check_title_template: '{{SUITE_NAME}} / {{TEST_NAME}}'
+          job_summary_text: |
+            **ОС:** ${{ matrix.os }} · **OneScript:** ${{ steps.extract_oscript_version.outputs.version }}
+          check_name: 'Юнит-тесты. ОС: ${{ matrix.os }}. Версия OneScript: ${{ steps.extract_oscript_version.outputs.version }}'

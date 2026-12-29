@@ -1,0 +1,25 @@
+# Файлы
+*.log
+*.ospx
+
+coverage/stat\.json
+
+bdd-exec\.xml
+
+*.epf
+
+**/ConfigDumpInfo.xml
+.vscode/launch.json
+
+# Каталоги
+build/
+!tests/e2e/client-tests/build/
+legacy/
+oscript_modules/
+coverage/
+.scannerwork/
+allure-report/
+node_modules/
+
+# Локальные инструкции AI-агентов
+.github/instructions/

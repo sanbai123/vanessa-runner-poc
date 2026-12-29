@@ -1,0 +1,140 @@
+name: Публикация релиза
+
+on:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+env:
+  PACKAGE_MASK: "vanessa-runner-*.ospx"
+
+permissions:
+  contents: write # публикация схемы настроек в релиз
+  id-token: write # OIDC id-token для доверенной публикации в хабе
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Актуализация
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Вычисление версии OneScript
+        shell: bash
+        id: extract_oscript_version
+        run: |
+          set -ex
+          extracted_version=$(cat packagedef | grep ".ВерсияСреды(" | sed 's|[^"]*"||' | sed -r 's/".+//' || true)
+          version="${extracted_version:-stable}"
+          echo "version=$version" >> $GITHUB_OUTPUT
+
+      - name: Установка OneScript
+        uses: otymko/setup-onescript@v1.4
+        with:
+          version: ${{ steps.extract_oscript_version.outputs.version }}
+
+      - name: Установка 1С:Предприятие
+        uses: 1CDevFlow/onec-setup-action@main
+        with:
+          type: onec
+          onec_version: 8.3.25.1445
+          # Тот же кэш, что у e2e на ubuntu-22.04 (его поддерживает cache-keepalive.yml):
+          # без него релиз каждый раз зависит от доступности releases.1c.ru
+          cache: true
+        env:
+          ONEC_USERNAME: ${{ secrets.ONEC_USERNAME }}
+          ONEC_PASSWORD: ${{ secrets.ONEC_PASSWORD }}
+
+      - name: Подготовка окружения (Linux)
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y locales libwebkit2gtk-4.0-37 libglu1-mesa
+          sudo ln -s /usr/lib/x86_64-linux-gnu/libenchant-2.so.2 /usr/lib/libenchant.so.1
+          sudo localedef -i ru_RU -c -f UTF-8 -A /usr/share/locale/locale.alias ru_RU.UTF-8
+
+      - name: Установка лицензии (Linux)
+        run: |
+          # Создание каталога
+          sudo mkdir -p /var/1C/licenses
+          
+          # Запись лицензии в файл
+          echo "${{ secrets.ONEC_LICENCE }}" | sudo tee /var/1C/licenses/licence.lic > /dev/null
+          
+          # Назначение прав
+          sudo chmod 777 -R /var/1C/licenses
+        shell: bash
+        env:
+          ONEC_LICENCE: ${{ secrets.ONEC_LICENCE }}
+
+      - name: Создание файла конфигурации conf.cfg (Linux)
+        run: |
+          sudo mkdir -p /opt/1cv8/conf/
+          sudo tee /opt/1cv8/conf/conf.cfg > /dev/null <<EOF
+          DisableUnsafeActionProtection=.*
+          SystemLanguage=System
+          EOF
+          # Назначение прав
+          sudo chmod 777 -R /opt/1cv8/conf/
+
+      - name: Сборка пакета
+        uses: coactions/setup-xvfb@v1
+        with:
+          run: |
+            opm install opm
+            opm install add
+            opm build .
+
+      # JSON Schema файла настроек (autumn-properties.json) строится по аннотациям команд -
+      # единственный источник истины, руками не поддерживается.
+      - name: Генерация схемы настроек
+        run: oscript tools/generate-settings-schema.os build/vrunner-settings-schema.json
+
+      - name: Заливка артефактов
+        uses: actions/upload-artifact@v4
+        with:
+          name: package.zip
+          path: ./${{ env.PACKAGE_MASK }}
+
+      - name: Заливка схемы настроек
+        uses: actions/upload-artifact@v4
+        with:
+          name: vrunner-settings-schema
+          path: ./build/vrunner-settings-schema.json
+
+      - name: Публикация схемы настроек в релизе
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/vrunner-settings-schema.json
+
+      # Токена хаба в секретах нет: хаб проверяет OIDC id-token конвейера и сверяет
+      # репозиторий, файл workflow и тег с записью доверия на пакет.
+      - name: Публикация в hub.oscript.io
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          HUB_URL: https://hub.oscript.io
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=( $PACKAGE_MASK )
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "::error::По маске '$PACKAGE_MASK' найдено файлов: ${#files[@]}, нужен ровно один"
+            exit 1
+          fi
+
+          id_token=$(curl -sSf -G "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+            -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            --data-urlencode "audience=$HUB_URL" | jq -r '.value // empty')
+          if [ -z "$id_token" ]; then
+            echo "::error::GitHub не вернул id-token"
+            exit 1
+          fi
+          echo "::add-mask::$id_token"
+
+          curl -sS --fail-with-body -X POST "$HUB_URL/api/v1/pools/default/push" \
+            -H "OAUTH-TOKEN: $id_token" \
+            -H "FILE-NAME: ${files[0]}" \
+            --data-binary "@${files[0]}"
