@@ -9,7 +9,7 @@ on:
       - develop
       - master
       - 'release/**'
-  pull_request_target:
+  pull_request:
   workflow_dispatch:
 
 concurrency:
@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   sonar:
-    if: github.repository == 'vanessa-opensource/vanessa-runner'
+    if: github.repository == 'sanbai123/vanessa-runner-poc'
     name: Coverage юнит-тестов + SonarQube
     runs-on: ubuntu-22.04
     strategy:
