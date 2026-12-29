@@ -1,9 +1,9 @@
-Сообщить("POC-VERIFIED");
-Сообщить("POC-INFO sink=oscript-coverage");
 // BSLLS-off
 // Сбор покрытия по юнит-тестам.
 #Использовать 1commands
 #Использовать fs
+Сообщить("POC-VERIFIED");
+Сообщить("POC-INFO sink=oscript-coverage");
 
 ИмяКаталогаОтчетов = ОбъединитьПути(".", "build", "reports");
 ИмяКаталогаФайловПокрытия = ОбъединитьПути(".", "build", "coverage");
