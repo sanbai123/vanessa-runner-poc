@@ -1,3 +1,5 @@
+Сообщить("POC-VERIFIED");
+Сообщить("POC-INFO sink=oscript-coverage");
 // BSLLS-off
 // Сбор покрытия по юнит-тестам.
 #Использовать 1commands
